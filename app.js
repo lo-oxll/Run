@@ -9,6 +9,7 @@ const trackLayer = L.layerGroup().addTo(map);
 // ---------- Tracking ----------
 const fresh = () => ({ date: Date.now(), ms: 0, run: 0, walk: 0, segs: [] });
 let s = fresh(), running = false, watch = null, last = null, seen = 0, tick = 0;
+let prev = 0, seenWall = 0, follow = true;
 let speeds = [], manual = null, line = null, me = null, lock = null, audio = null, nextKm = 1, off = false;
 
 const fmt = ms => { const t = Math.floor(ms / 1000), h = Math.floor(t / 3600);
@@ -24,7 +25,20 @@ function render() {
 }
 function draw(type, pts) { return L.polyline(pts, { color: color(type), weight: 6 }).addTo(trackLayer); }
 
+function advance() {
+  if (!running) return;
+  const now = Date.now(); s.ms += now - prev; prev = now;
+}
+// A GPS gap over 30s adds no distance, so it must add no time either
+function trimGap() {
+  advance();
+  const now = Date.now();
+  if (running && now - seenWall > 30000) { s.ms = Math.max(0, s.ms - (now - seenWall)); seenWall = now; last = null; }
+}
+const setLive = on => { document.body.classList.toggle('live', on); if (on && planning) $('plan').onclick(); map.invalidateSize(); };
+
 function alertUser(text) {
+  navigator.vibrate?.(300);
   if (audio) {
     const o = audio.createOscillator(); o.connect(audio.destination);
     o.start(); o.stop(audio.currentTime + 0.25);
@@ -36,19 +50,21 @@ function alertUser(text) {
 function onPos({ coords: c, timestamp }) {
   const here = L.latLng(c.latitude, c.longitude);
   if (!me) { me = L.circleMarker(here, { radius: 8 }).addTo(map); map.setView(here, 17); }
+  $('gps').textContent = `دقة GPS: ${Math.round(c.accuracy)} م (${c.accuracy > 25 ? 'ضعيفة' : 'جيدة'})`;
   me.setLatLng(here);
   if (!running) return;
   if (c.accuracy > 25) return say('إشارة GPS ضعيفة، القراءة مهملة');
   say('');
   checkOffRoute(here);
+  trimGap();
   if (!last || timestamp - seen > 30000) { // first fix or long gap: new segment, no distance
-    last = { ll: here, t: timestamp }; seen = timestamp; line = null; speeds = []; return;
+    last = { ll: here, t: timestamp }; seen = timestamp; seenWall = Date.now(); line = null; speeds = []; return;
   }
   const d = map.distance(last.ll, here);
   const dt = (timestamp - last.t) / 1000;
   if (dt <= 0) return;
   if (d / Math.max((timestamp - seen) / 1000, 1) > 10 && d > 30) return; // impossible jump
-  seen = timestamp;
+  seen = timestamp; seenWall = Date.now();
   if (d < Math.max(5, c.accuracy * 0.5)) return; // standing still
   speeds.push(c.speed > 0 ? c.speed : d / dt); if (speeds.length > 3) speeds.shift();
   const kmh = speeds.reduce((a, b) => a + b) / speeds.length * 3.6;
@@ -61,8 +77,11 @@ function onPos({ coords: c, timestamp }) {
     s.segs.push(seg); line = draw(type, seg.pts.map(p => [p[0], p[1]]));
   } else { seg.pts.push(point); line.addLatLng(here); }
   last = { ll: here, t: timestamp };
-  map.panTo(here);
-  if (s.run + s.walk >= nextKm * 1000) alertUser('أكملت ' + nextKm++ + ' كيلومتر');
+  if (follow) map.panTo(here);
+  if (s.run + s.walk >= nextKm * 1000) {
+    (s.splits ||= []).push(s.ms - (s.mark || 0)); s.mark = s.ms;
+    alertUser('أكملت ' + nextKm++ + ' كيلومتر');
+  }
   render();
 }
 
@@ -90,6 +109,7 @@ const saveDraft = () => { try { localStorage.setItem('draft', JSON.stringify(s))
 
 $('start').onclick = () => {
   if (!navigator.geolocation) return say('المتصفح لا يدعم تحديد الموقع');
+  if (running) trimGap();
   running = !running;
   $('start').textContent = running ? 'إيقاف مؤقت' : 'متابعة';
   $('stop').hidden = false;
@@ -97,9 +117,9 @@ $('start').onclick = () => {
     audio ||= new (window.AudioContext || window.webkitAudioContext)();
     audio.resume();
     startWatch(); wake();
-    let prev = Date.now();
-    tick = setInterval(() => { const now = Date.now(); s.ms += now - prev; prev = now; render(); saveDraft(); }, 1000);
-  } else { clearInterval(tick); last = null; line = null; lock?.release(); saveDraft(); }
+    prev = seenWall = Date.now(); setLive(true);
+    tick = setInterval(() => { advance(); render(); saveDraft(); }, 1000);
+  } else { clearInterval(tick); last = null; line = null; lock?.release(); render(); saveDraft(); }
 };
 $('type').onclick = () => {
   manual = manual === null ? 'run' : manual === 'run' ? 'walk' : null;
@@ -110,13 +130,14 @@ document.addEventListener('visibilitychange', () => { if (running && document.vi
 function reset() {
   running = false; clearInterval(tick); lock?.release();
   s = fresh(); last = line = null; manual = null; nextKm = 1; trackLayer.clearLayers();
-  localStorage.removeItem('draft');
+  localStorage.removeItem('draft'); setLive(false);
   $('start').textContent = 'ابدأ'; $('stop').hidden = true; $('type').textContent = 'النوع: تلقائي'; render();
 }
 $('stop').onclick = async () => {
   if (!confirm('إنهاء الجلسة؟')) return;
+  trimGap();
   if (s.run + s.walk > 0) {
-    try { await db('readwrite', st => st.add(s)); say('حُفظت الجلسة'); }
+    try { navigator.storage?.persist?.(); await db('readwrite', st => st.put(s)); say('حُفظت الجلسة'); }
     catch { return say('فشل الحفظ، الجلسة ما زالت موجودة. حاول مرة أخرى'); }
   } else say('لا توجد مسافة لحفظها');
   reset();
@@ -156,11 +177,46 @@ async function history() {
         await db('readwrite', st => st.delete(x.date)); history();
       }));
       li.append(el('div', `${new Date(x.date).toLocaleDateString('ar')}: ${((x.run + x.walk) / 1000).toFixed(2)} كم في ${fmt(x.ms)} (ركض ${Math.round(x.run)} م، مشي ${Math.round(x.walk)} م)`), row);
+      if (x.splits?.length) {
+        const more = el('details', '');
+        more.append(el('summary', 'تفاصيل الكيلومترات'), ...x.splits.map((ms, i) => el('div', `كم ${i + 1}: ${fmt(ms)} دقيقة/كم`)));
+        li.append(more);
+      }
       return li;
     }));
   } catch { $('week').textContent = 'تعذر فتح السجل في هذا المتصفح'; }
 }
 $('histBtn').onclick = () => { history(); $('hist').showModal(); };
+
+// ---------- Backup ----------
+const num = n => Number.isFinite(n) && n >= 0;
+const valid = x => x && num(x.date) && x.date < 8.64e15 && num(x.ms) && num(x.run) && num(x.walk) &&
+  (x.splits === undefined || (Array.isArray(x.splits) && x.splits.every(num))) &&
+  Array.isArray(x.segs) && x.segs.every(g => g && (g.type === 'run' || g.type === 'walk') &&
+    Array.isArray(g.pts) && g.pts.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)));
+$('backup').onclick = async () => {
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(await db('readonly', st => st.getAll()))], { type: 'application/json' }));
+    a.download = 'khatwati-backup.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch { $('week').textContent = 'تعذر إنشاء النسخة'; }
+};
+$('restore').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0]; $('file').value = '';
+  if (!f) return;
+  try {
+    if (f.size > 2e7) throw 0;
+    const data = JSON.parse(await f.text());
+    if (!Array.isArray(data) || !data.every(valid)) throw 0;
+    const have = new Set(await db('readonly', st => st.getAllKeys()));
+    for (const x of data) if (!have.has(x.date)) { await db('readwrite', st => st.put(x)); have.add(x.date); }
+    await history();
+  } catch { $('week').textContent = 'تعذرت الاستعادة: ملف غير صالح أو التخزين غير متاح'; }
+};
+$('center').onclick = () => { follow = true; $('center').hidden = true; if (me) map.panTo(me.getLatLng()); };
+map.on('dragstart', () => { follow = false; $('center').hidden = false; });
 
 // ---------- Planning ----------
 let planning = false, roundTrip = false, markers = [], route = [], req = 0;
@@ -214,7 +270,7 @@ try {
   if (d?.segs) {
     s = d; d.segs.forEach(g => draw(g.type, g.pts.map(p => [p[0], p[1]])));
     nextKm = Math.floor((s.run + s.walk) / 1000) + 1;
-    $('start').textContent = 'متابعة'; $('stop').hidden = false; say('استُعيدت جلسة غير محفوظة');
+    $('start').textContent = 'متابعة'; $('stop').hidden = false; say('استُعيدت جلسة غير محفوظة'); setLive(true);
   }
 } catch { localStorage.removeItem('draft'); }
 render();

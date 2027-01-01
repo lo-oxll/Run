@@ -15,6 +15,8 @@
 <main id="map" aria-label="الخريطة"></main>
 <section class="panel">
   <p id="msg" role="status" aria-live="polite"></p>
+  <p id="gps">بانتظار إشارة GPS</p>
+  <button id="center" hidden>توسيط موقعي</button>
   <div class="hero"><b id="dist">0.00</b><span>كم</span></div>
   <dl>
     <div><dt>الوقت</dt><dd id="time">00:00</dd></div>
@@ -38,7 +40,7 @@
     <output id="planDist">اضغط على الخريطة لإضافة نقطة</output>
   </div>
 </section>
-<dialog id="hist"><h2>السجل</h2><p id="week"></p><ul id="list"></ul><form method="dialog"><button>إغلاق</button></form></dialog>
+<dialog id="hist"><h2>السجل</h2><p id="week"></p><ul id="list"></ul><div class="row"><button id="backup">نسخ احتياطي</button><button id="restore">استعادة</button></div><input type="file" id="file" accept=".json,application/json" hidden><form method="dialog"><button>إغلاق</button></form></dialog>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="app.js"></script>
 </body>

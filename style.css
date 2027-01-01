@@ -20,3 +20,10 @@ button:focus-visible{outline:3px solid var(--walk);outline-offset:2px}
 dialog{margin:auto;width:min(94vw,520px);max-height:85vh;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--bg);color:var(--ink)}
 li{list-style:none;padding:12px 0;border-bottom:1px solid var(--line)}
 ul{padding:0;margin-bottom:12px}
+#gps{font-size:14px;color:var(--mute)}
+#center{width:100%;margin:4px 0}
+.live #plan,.live #keyBtn,.live #planBar{display:none!important}
+.live .hero b{font-size:clamp(80px,27vw,128px)}
+.live dl>div:first-child{grid-column:1/-1}
+.live #time{font-size:52px;line-height:1.1}
+.live dl{grid-template-columns:repeat(3,1fr)}
